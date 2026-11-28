@@ -1,0 +1,4 @@
+#!/bin/sh
+# Configure the allocator and OpenMP before the C++ runtime starts.
+export MALLOC_ARENA_MAX=1 OMP_STACKSIZE=256K
+exec "$(dirname "$0")/trainer" "$@"

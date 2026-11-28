@@ -1,0 +1,7 @@
+/trainer
+/encode
+/decode
+__pycache__/
+*.py[cod]
+*.vocab
+*.bin
