@@ -96,12 +96,13 @@ template <class W> struct Graph {
             Id best = UINT32_MAX, id = 0;
             for (W w = first[endpoint[base + j - 1]]; w; w = next[w]) {
               Id v = front[j - length[w]] + 1;
-              if (v < best) {
+              if (v < best || (v == best && w < id)) {
                 best = v;
                 id = w;
               }
             }
-            if (front[j - 1] + 1 < best) {
+            // All single-byte IDs precede learned IDs.
+            if (front[j - 1] + 1 <= best) {
               id = 0;
               best = front[j - 1] + 1;
             }
@@ -449,6 +450,18 @@ int train(int argc, char **argv) {
         Graph<Id>(words).prune(words, k);
     }
   }
+  // Bootstrap once, on the final ID ordering and before counts exist.
+  vector<uint64_t> counts(words.size());
+  if (words.size() == 256) {
+    for (unsigned char byte : dataBytes)
+      ++counts[byte];
+  } else {
+    Encoder neutral(words);
+    for (size_t d = 1; d < recordEnds.size(); ++d) {
+      size_t start = recordEnds[d - 1], length = recordEnds[d] - start;
+      neutral.countTrainingRow(string_view(dataBytes.data() + start, length), counts);
+    }
+  }
   string temp = string(argv[3]) + ".tmp.XXXXXX";
   int fd = mkstemp(temp.data());
   if (fd < 0)
@@ -460,6 +473,10 @@ int train(int argc, char **argv) {
     out.write((char *)&len, 4);
     out.write(words[i].data(), len);
   }
+  const uint32_t sentinel = 0;
+  out.write(reinterpret_cast<const char *>(&sentinel), sizeof(sentinel));
+  out.write("MPF1", 4);
+  out.write(reinterpret_cast<const char *>(counts.data()), counts.size() * sizeof(uint64_t));
   out.close();
   if (out && !rename(temp.c_str(), argv[3]))
     return 0;

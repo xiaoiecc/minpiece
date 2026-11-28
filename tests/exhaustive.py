@@ -31,6 +31,9 @@ def load(p):
     while i < len(b):
         n = struct.unpack_from("<I", b, i)[0]
         i += 4
+        if n == 0:
+            assert b[i:i+4] == b"MPF1" and len(b) - i - 4 == 8 * (256 + len(words))
+            break
         words.append(b[i : i + n])
         i += n
     return words

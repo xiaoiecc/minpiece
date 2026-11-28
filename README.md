@@ -36,7 +36,9 @@ assert codec.decode_bytes(ids) == data
 
 ## How it works
 
-For a record of length $n$, make a vertex at each byte boundary. A piece spanning positions $i$ to $j$ supplies an edge of cost one. Encoding is a shortest path from 0 to $n$. The native encoder enumerates matching suffixes with an Aho–Corasick automaton. On ties, it prefers the longer final piece.
+For a record of length $n$, make a vertex at each byte boundary. A piece spanning positions $i$ to $j$ supplies an edge of cost one. The native encoder enumerates matching suffixes with an Aho–Corasick automaton. At each boundary it keeps a path with the fewest tokens. Among such paths it maximizes the sum of `log1p(count[id])` over the entire path. Candidates within an absolute tolerance of `1e-10` of the best score are resolved by the smallest final token ID.
+
+For example, `ab | c` and `a | bc` both encode `abc` in two tokens. Their scores compare the products `(1 + count[ab]) * (1 + count[c])` and `(1 + count[a]) * (1 + count[bc])`. Either split can win. The trainer obtains the counts in one extra pass over the training records after fixing the vocabulary. This pass starts with zero counts and resolves equal-length paths by the smallest final ID. Counts include the single-byte tokens and stay fixed at encoding time.
 
 For $K=1$, a piece of length $l$ saves exactly $(l-1)r$ tokens, where $r$ is the maximum number of disjoint occurrences across the records. Equal-length occurrences can be selected greedily in start order. The trainer groups occurrences by their byte prefix, evaluates this objective and takes a maximizer.
 
@@ -56,7 +58,7 @@ Tests cover byte round trips, agreement between the C++ and Python token IDs, re
 
 ## Benchmark
 
-A mixed Chinese/English fiction and Python source holdout contained 2,354,521 bytes across 27,153 records. All three implementations learned 8,192 multi-byte entries. Training used 9,412,610 bytes. Wall times are medians of three runs. Peak RSS is the maximum observed in the three 9-CPU runs, in decimal MB.
+A mixed Chinese/English fiction and Python source holdout contained 2,354,521 bytes across 27,153 records. All three implementations learned 8,192 multi-byte entries. Training used 9,412,610 bytes. The timings below predate frequency collection. Wall times are medians of three runs. Peak RSS is the maximum observed in the three 9-CPU runs, in decimal MB.
 
 | Tokenizer | Held-out tokens ↓ | Train, 1 CPU | Train, 9 CPUs | Peak RSS, 9 CPUs |
 | --- | ---: | ---: | ---: | ---: |
@@ -70,6 +72,8 @@ Minpiece used 10.27% fewer tokens than BytePiece and 4.16% fewer than BPE on thi
 
 ## File formats
 
-All integers are unsigned 32-bit little-endian. A corpus is a sequence of byte lengths followed by that many raw bytes. A vocabulary uses the same framing for the extra pieces alone. IDs 0–255 are the corresponding bytes, followed by learned pieces in file order. The encoded stream contains one token count per record followed by that many IDs. Empty corpus and empty record are distinct.
+A corpus is a sequence of unsigned 32-bit little-endian byte lengths followed by the raw bytes of each record. A vocabulary starts with the same framing for its extra pieces. IDs 0–255 are the corresponding bytes, followed by learned pieces in file order. New vocabularies end with a zero 32-bit length, the four ASCII bytes `MPF1`, and one unsigned 64-bit little-endian training count per token in ID order.
+
+Current readers also accept legacy vocabularies ending immediately after the last piece. Their counts default to zero, so tied encodings can differ from older releases. Previously encoded IDs still decode to the same bytes. Use the updated tools to read newly trained vocabularies. The encoded stream continues to store a 32-bit token count per record followed by that many 32-bit IDs, all little-endian. Empty corpus and empty record are distinct.
 
 [MIT License](LICENSE)

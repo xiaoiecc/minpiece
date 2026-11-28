@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
@@ -8,6 +9,7 @@
 #include <queue>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <sys/resource.h>
 #include <vector>
 using namespace std;
@@ -30,7 +32,16 @@ struct Encoder {
   }
   vector<char> live;
   vector<Id> cost, traceStates;
-  explicit Encoder(const vector<string> &words) : live(words.size(), 1) {
+  vector<double> logFrequency, scoreRing;
+  explicit Encoder(const vector<string> &words, const vector<uint64_t> &counts = {})
+      : live(words.size(), 1) {
+    if (!counts.empty()) {
+      if (counts.size() != words.size())
+        throw invalid_argument("vocabulary count table has the wrong size");
+      logFrequency.reserve(counts.size());
+      for (auto count : counts)
+        logFrequency.push_back(log1p(static_cast<double>(count)));
+    }
     vector<Build> tree(1);
     size_t longest = 1;
     for (size_t i = 256; i < words.size(); ++i) {
@@ -53,6 +64,8 @@ struct Encoder {
     while (slots <= longest)
       slots *= 2;
     ring.resize(slots);
+    if (!logFrequency.empty())
+      scoreRing.resize(slots);
     states.resize(tree.size());
     for (size_t i = 0; i < tree.size(); ++i) {
       auto &node = states[i];
@@ -84,11 +97,24 @@ struct Encoder {
     }
   }
   Id encode(string_view row, bool trace, Id omit = 0, bool prefix = false) {
-    return run(row, trace, omit, prefix, ring, back, ids, cost, traceStates);
+    return run(row, trace, omit, prefix, ring, back, ids, cost, traceStates,
+               scoreRing);
+  }
+  void countTrainingRow(string_view row, vector<uint64_t> &counts) {
+    run(row, true, 0, false, ring, back, ids, cost, traceStates, scoreRing,
+        &counts);
   }
   Id run(string_view row, bool trace, Id omit, bool prefix, vector<Id> &ring,
          vector<Id> &back, vector<Id> &ids, vector<Id> &cost,
          vector<Id> &traceStates) const {
+    vector<double> scores(trace && !logFrequency.empty() ? ring.size() : 0);
+    return run(row, trace, omit, prefix, ring, back, ids, cost, traceStates,
+               scores);
+  }
+  Id run(string_view row, bool trace, Id omit, bool prefix, vector<Id> &ring,
+         vector<Id> &back, vector<Id> &ids, vector<Id> &cost,
+         vector<Id> &traceStates, vector<double> &scores,
+         vector<uint64_t> *counts = nullptr) const {
     if (prefix) {
       traceStates.resize(row.size());
       cost.resize(row.size() + 1);
@@ -96,6 +122,10 @@ struct Encoder {
     }
     size_t mask = ring.size() - 1;
     ring[0] = 0;
+    // Count-only mode needs just the shortest length.
+    bool weighted = trace && !logFrequency.empty();
+    if (weighted)
+      scores[0] = 0;
     Id state = 0;
     if (trace)
       back.resize(row.size());
@@ -107,19 +137,48 @@ struct Encoder {
       state = t;
       if (prefix)
         traceStates[i - 1] = t;
-      Id best = UINT32_MAX, chosen = c;
-      for (Id hit = states[t].token ? t : states[t].output; hit;
-           hit = states[hit].output) {
-        Id id = states[hit].token, score = ring[(i - length[id]) & mask] + 1;
-        if (live[id] && id != omit && score < best) {
-          best = score;
+      const Id first = states[t].token ? t : states[t].output;
+      const size_t previous = (i - 1) & mask;
+      const Id single = ring[previous] + 1;
+      Id best = single, chosen = c;
+      double maximum = weighted ? scores[previous] + logFrequency[c] : 0.0;
+      for (Id hit = first; hit; hit = states[hit].output) {
+        Id id = states[hit].token;
+        if (!live[id] || id == omit)
+          continue;
+        size_t start = (i - length[id]) & mask;
+        Id size = ring[start] + 1;
+        if (size < best) {
+          best = size;
           chosen = id;
+          if (weighted)
+            maximum = scores[start] + logFrequency[id];
+        } else if (size == best) {
+          if (weighted)
+            maximum = max(maximum, scores[start] + logFrequency[id]);
+          else if (id < chosen)
+            chosen = id;
         }
       }
-      Id single = ring[(i - 1) & mask] + 1;
-      if (single < best) {
-        chosen = c;
-        best = single;
+      if (weighted) {
+        // Comparing candidates pairwise with a tolerance is non-transitive.
+        // First find the true maximum, then compare every eligible edge to it.
+        double chosenScore = 0;
+        chosen = UINT32_MAX;
+        auto consider = [&](Id id, size_t start) {
+          double score = scores[start] + logFrequency[id];
+          if (ring[start] + 1 == best && maximum - score <= 1e-10 && id < chosen) {
+            chosen = id;
+            chosenScore = score;
+          }
+        };
+        consider(c, previous);
+        for (Id hit = first; hit; hit = states[hit].output) {
+          Id id = states[hit].token;
+          if (live[id] && id != omit)
+            consider(id, (i - length[id]) & mask);
+        }
+        scores[i & mask] = chosenScore;
       }
       if (prefix)
         cost[i] = best;
@@ -129,11 +188,15 @@ struct Encoder {
     }
     Id total = ring[row.size() & mask];
     if (trace) {
-      ids.resize(total);
+      if (!counts)
+        ids.resize(total);
       size_t j = row.size();
       for (size_t i = total; i; --i) {
         Id w = back[j - 1];
-        ids[i - 1] = w;
+        if (counts)
+          ++(*counts)[w];
+        else
+          ids[i - 1] = w;
         j -= length[w];
       }
     }

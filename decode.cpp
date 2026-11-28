@@ -1,3 +1,4 @@
+#include "vocabulary.hpp"
 #include <chrono>
 #include <cstdint>
 #include <fstream>
@@ -16,17 +17,10 @@ int main(int argc, char **argv) {
   if (!vocabulary || !ids || !output)
     return 2;
   vector<string> pieces;
-  for (int i = 0; i < 256; ++i)
-    pieces.emplace_back(1, char(i));
+  vector<uint64_t> counts;
+  if (!readVocabulary(vocabulary, pieces, counts))
+    return 2;
   uint32_t n;
-  while (vocabulary.read(reinterpret_cast<char *>(&n), 4)) {
-    if (n < 2)
-      throw runtime_error("invalid vocabulary");
-    string piece(n, 0);
-    if (!vocabulary.read(piece.data(), n))
-      throw runtime_error("truncated vocabulary");
-    pieces.push_back(move(piece));
-  }
   const auto start = chrono::steady_clock::now();
   uint64_t bytes = 0;
   while (ids.read(reinterpret_cast<char *>(&n), 4)) {
@@ -51,7 +45,7 @@ int main(int argc, char **argv) {
       throw runtime_error("write failed");
     bytes += length;
   }
-  if (!ids.eof() || ids.gcount() || !vocabulary.eof() || vocabulary.gcount())
+  if (!ids.eof() || ids.gcount())
     return 2;
   rusage rss{};
   getrusage(RUSAGE_SELF, &rss);
