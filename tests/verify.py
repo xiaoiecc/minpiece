@@ -2,11 +2,16 @@
 
 import os
 import struct
+import sys
+from collections import Counter
 import subprocess
 import tempfile
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(root))
+from tokenizer import IntervalTokenizer
+
 with tempfile.TemporaryDirectory() as temp:
     d = Path(temp)
     dest = d / "trained"
@@ -27,6 +32,15 @@ with tempfile.TemporaryDirectory() as temp:
                 check=True,
             )
             actual = dest.read_bytes()
+            codec = IntervalTokenizer(dest)
+            pieces = b"".join(struct.pack("<I", len(w)) + w for w in codec.pieces[256:])
+            assert actual.startswith(pieces + bytes(4) + b"MPF1")
+            # The trainer measures assignments once using zero-frequency min-ID ties.
+            legacy = d / "unweighted"
+            legacy.write_bytes(pieces)
+            baseline = IntervalTokenizer(legacy)
+            assignments = Counter(i for row in rows for i in baseline.encode(row))
+            assert codec.counts == [assignments[i] for i in range(len(codec.pieces))]
             if previous is not None:
                 assert actual == previous
             previous = actual

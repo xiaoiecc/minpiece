@@ -13,6 +13,8 @@ from pathlib import Path
 from baseline import records
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tokenizer import IntervalTokenizer
 
 
 def train(name, data, model, cpus):
@@ -59,7 +61,7 @@ def score(name, model, test):
                 [ROOT / "encode", model, test, "count", "-"], text=True
             ).split()[2]
         )
-        return count, sum(1 for _ in records(model))
+        return count, len(IntervalTokenizer(model).pieces) - 256
     if name == "bp":
         from bytepiece import Tokenizer
 

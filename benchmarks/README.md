@@ -7,7 +7,7 @@ The original study used the final roughly 20% of each of nine Chinese and Englis
 | Training | 110,891 | 9,412,610 | `364fc6ec27e39566bf4d6b71a0dc107b4aae1b763c5f41478433827597bb5f59` |
 | Holdout | 27,153 | 2,354,521 | `e9239a4bb27a038ab597070af863d8c58579044687a8717cffba4e880e51277a` |
 
-The novels and trained vocabularies are excluded from the distribution. The runner accepts your own UTF-8 files packed by the public tool. Reproducing the exact historical token counts requires the original framed inputs.
+The novels and trained vocabularies are excluded from the distribution. The runner accepts your own UTF-8 files packed by the public tool. Reproducing the historical tables requires the original framed inputs and the pre-frequency implementation at commit `91d9634`.
 
 ## Protocol
 
