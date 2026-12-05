@@ -5,8 +5,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
-#include <map>
-#include <queue>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -14,10 +13,6 @@
 #include <vector>
 using namespace std;
 using Id = uint32_t;
-struct Build {
-  map<unsigned char, Id> child;
-  Id token = 0;
-};
 struct State {
   Id base = 0, fail = 0, output = 0, token = 0;
   int first = 0, span = 0;
@@ -42,23 +37,16 @@ struct Encoder {
       for (auto count : counts)
         logFrequency.push_back(log1p(static_cast<double>(count)));
     }
-    vector<Build> tree(1);
+    // Lexical intervals are trie nodes. Create their children consecutively
+    // in breadth-first order; suffix transitions are then already available.
+    vector<Id> order(words.size() - 256);
+    iota(order.begin(), order.end(), 256);
+    sort(order.begin(), order.end(),
+         [&](Id a, Id b) { return words[a] < words[b]; });
     size_t longest = 1;
     for (size_t i = 256; i < words.size(); ++i) {
-      const auto &word = words[i];
-      Id n = word.size();
-      Id v = 0;
-      for (unsigned char c : word) {
-        auto [it, newNode] = tree[v].child.emplace(c, tree.size());
-        v = it->second;
-        if (newNode)
-          tree.emplace_back();
-      }
-      if (tree[v].token)
-        throw runtime_error("duplicate vocabulary entry");
-      tree[v].token = length.size();
-      length.push_back(n);
-      longest = max<size_t>(longest, n);
+      length.push_back(words[i].size());
+      longest = max(longest, words[i].size());
     }
     size_t slots = 1;
     while (slots <= longest)
@@ -66,34 +54,54 @@ struct Encoder {
     ring.resize(slots);
     if (!logFrequency.empty())
       scoreRing.resize(slots);
-    states.resize(tree.size());
-    for (size_t i = 0; i < tree.size(); ++i) {
-      auto &node = states[i];
-      node.token = tree[i].token;
-      auto &ch = tree[i].child;
-      if (ch.empty())
-        continue;
-      node.first = ch.begin()->first;
-      node.span = ch.rbegin()->first - node.first + 1;
-      node.base = target.size();
-      target.resize(target.size() + node.span);
-      for (auto [c, v] : ch)
-        target[node.base + c - node.first] = v;
-    }
-    queue<Id> q;
-    for (auto [c, v] : tree[0].child)
-      q.push(v);
-    while (!q.empty()) {
-      Id v = q.front();
-      q.pop();
-      for (auto [c, w] : tree[v].child) {
-        Id f = states[v].fail, t;
-        while (!(t = step(f, c)) && f)
-          f = states[f].fail;
-        states[w].fail = t;
-        states[w].output = states[t].token ? t : states[t].output;
-        q.push(w);
+
+    struct Interval {
+      Id lo, hi;
+    };
+    vector<Interval> level{{0, Id(order.size())}}, children;
+    states.emplace_back();
+    Id firstState = 0;
+    for (size_t depth = 0; !level.empty(); ++depth) {
+      children.clear();
+      Id nextLevel = states.size();
+      for (size_t j = 0; j < level.size(); ++j) {
+        Id v = firstState + j;
+        auto [lo, hi] = level[j];
+        if (lo == hi)
+          continue;
+        auto label = [&](Id i) { return uint8_t(words[order[i]][depth]); };
+        int first = label(lo), span = 1 + label(hi - 1) - first;
+        Id base = target.size();
+        states[v].first = first;
+        states[v].span = span;
+        states[v].base = base;
+        target.resize(target.size() + span);
+        while (lo < hi) {
+          int c = label(lo);
+          Id end = lo + 1;
+          while (end < hi && label(end) == c)
+            ++end;
+          State child;
+          if (v) {
+            Id f = states[v].fail, t;
+            while (!(t = step(f, c)) && f)
+              f = states[f].fail;
+            child.fail = t;
+            child.output = states[t].token ? t : states[t].output;
+          }
+          if (words[order[lo]].size() == depth + 1) {
+            child.token = order[lo++];
+            if (lo < end && words[order[lo]].size() == depth + 1)
+              throw runtime_error("duplicate vocabulary entry");
+          }
+          target[base + c - first] = states.size();
+          states.push_back(child);
+          children.push_back({lo, end});
+          lo = end;
+        }
       }
+      firstState = nextLevel;
+      level.swap(children);
     }
   }
   Id encode(string_view row, bool trace, Id omit = 0, bool prefix = false) {

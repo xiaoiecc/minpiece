@@ -44,7 +44,9 @@ For $K=1$, a piece of length $l$ saves exactly $(l-1)r$ tokens, where $r$ is the
 
 For $K>1$, the trainer discovers repeated strings in two-byte suffix buckets. It ranks candidates by frequency and bounds the pool using the vocabulary budget. For valid UTF-8 input, discovery favors character boundaries and allows certain partial characters. Binary input can use arbitrary byte boundaries. The 256 byte tokens remain available throughout.
 
-The trainer then finds a shortest path for each record. For each learned edge on that path, it computes the extra cost of routing around that occurrence. It sums these costs by piece and prunes in batches, crediting surviving pieces that can replace a removed one. A per-position cache and suffix links let later passes reuse matches. Removing several occurrences or pieces at once can change the best path, so the resulting vocabulary is heuristic. The exhaustive test reaches the optimum in 120/120 small cases at $K=1$ and 89/120 at $K=2$.
+The default trainer counts shared prefixes in radix buckets. It compiles record matches into a reversed interval graph, scores pieces on shortest paths, and removes coarse batches. At the vocabulary budget it proposes one-for-one exchanges. Words that cannot cross a boundary split the objective into independent spans. The trainer folds single-exchange spans into scalar costs and re-evaluates shared spans only for exchanges that touch them. It accepts a pair only if it reduces the actual training token count. The candidate pool, ranking and stopping rule are heuristic. Exhaustive tests reach the optimum in 120/120 small cases at $K=1$ and 88/120 at $K=2$.
+
+[End-to-end algorithm, benchmark and reproduction instructions](research/compiled-training.md)
 
 ## Resource limits and tests
 

@@ -1,5 +1,6 @@
 #include "matcher.hpp"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -22,6 +23,11 @@ using Wide = uint64_t;
 // Byte fallback makes encoding lossless even when training records contain
 // binary data.
 static bool utf8 = true;
+#ifdef MINPIECE_REFIT_SEED
+constexpr bool prepareRefit = true;
+#else
+constexpr bool prepareRefit = false;
+#endif
 bool validUtf8(string_view row) {
   for (size_t i = 0; i < row.size();) {
     unsigned c = uint8_t(row[i++]);
@@ -42,170 +48,11 @@ bool validUtf8(string_view row) {
 }
 static string dataBytes;
 static vector<Id> recordEnds{0};
-template <class W> struct Graph {
-  vector<W> endpoint, shorter;
-  vector<Id> length;
-  Encoder trie;
-  Graph(const vector<string> &words)
-      : endpoint(dataBytes.size()), shorter(words.size()), trie(words) {
-    length = trie.length;
-    for (auto &node : trie.states)
-      if (node.token)
-        shorter[node.token] = trie.states[node.output].token;
-#pragma omp parallel for schedule(dynamic, 128)
-    for (size_t d = 1; d < recordEnds.size(); ++d) {
-      Id state = 0;
-      for (Id i = recordEnds[d - 1]; i < recordEnds[d]; ++i) {
-        uint8_t c = dataBytes[i];
-        Id t;
-        while (!(t = trie.step(state, c)) && state)
-          state = trie.states[state].fail;
-        state = t;
-        endpoint[i] = trie.states[t].token
-                          ? trie.states[t].token
-                          : trie.states[trie.states[t].output].token;
-      }
-    }
-  }
-  void prune(vector<string> &words, size_t budget) {
-    size_t live = words.size() - 256;
-    vector<W> first(words.size()), next(words.size());
-    while (live > budget) {
-      for (Id i = 256; i < words.size(); ++i) {
-        W w = i;
-        while (w && !trie.live[w])
-          w = shorter[w];
-        first[i] = w;
-      }
-      for (Id i = 256; i < words.size(); ++i)
-        next[i] = first[shorter[i]];
-      vector<Wide> use(words.size()), loss(words.size());
-#pragma omp parallel
-      {
-        vector<Wide> uses(words.size()), credit(words.size());
-        vector<Id> front, back, chosen, cutIndex, owners, cuts, penalty;
-#pragma omp for schedule(dynamic, 128)
-        for (size_t d = 1; d < recordEnds.size(); ++d) {
-          Id base = recordEnds[d - 1], n = recordEnds[d] - base;
-          // Prefix shortest paths and one optimal predecessor per byte
-          // boundary.
-          front.resize(n + 1);
-          chosen.resize(n + 1);
-          front[0] = 0;
-          for (Id j = 1; j <= n; ++j) {
-            Id best = UINT32_MAX, id = 0;
-            for (W w = first[endpoint[base + j - 1]]; w; w = next[w]) {
-              Id v = front[j - length[w]] + 1;
-              if (v < best || (v == best && w < id)) {
-                best = v;
-                id = w;
-              }
-            }
-            // All single-byte IDs precede learned IDs.
-            if (front[j - 1] + 1 <= best) {
-              id = 0;
-              best = front[j - 1] + 1;
-            }
-            front[j] = best;
-            chosen[j] = id;
-          }
-          cuts.clear();
-          owners.clear();
-          penalty.clear();
-          for (Id j = n; j;) {
-            Id w = chosen[j];
-            if (!w) {
-              --j;
-              continue;
-            }
-            cuts.push_back(j - 1);
-            owners.push_back(w);
-            penalty.push_back(length[w] - 1);
-            ++uses[w];
-            j -= length[w];
-          }
-          if (cuts.empty())
-            continue;
-          reverse(cuts.begin(), cuts.end());
-          reverse(owners.begin(), owners.end());
-          reverse(penalty.begin(), penalty.end());
-          cutIndex.assign(n + 1, 0);
-          for (auto c : cuts)
-            cutIndex[c + 1] = 1;
-          partial_sum(cutIndex.begin(), cutIndex.end(), cutIndex.begin());
-          // Any replacement path crosses the chosen cut. Price each alternative
-          // crossing edge by its best prefix plus this edge plus its best
-          // suffix.
-          back.assign(n + 1, n + 1);
-          back[n] = 0;
-          for (Id j = n; j; --j) {
-            Id step = back[j] + 1;
-            back[j - 1] = min(back[j - 1], step);
-            Id hi = cutIndex[j];
-            if (cutIndex[j - 1] != hi)
-              penalty[hi - 1] =
-                  min(penalty[hi - 1], front[j - 1] + step - front[n]);
-            for (W w = first[endpoint[base + j - 1]]; w; w = next[w]) {
-              Id i = j - length[w];
-              back[i] = min(back[i], step);
-              Id delta = front[i] + step - front[n];
-              for (Id a = cutIndex[i]; a < hi; ++a)
-                if (cuts[a] + 1 != j || owners[a] != w)
-                  penalty[a] = min(penalty[a], delta);
-            }
-          }
-          for (size_t j = 0; j < cuts.size(); ++j)
-            credit[owners[j]] += penalty[j];
-        }
-#pragma omp critical
-        for (Id i = 256; i < words.size(); ++i) {
-          use[i] += uses[i];
-          loss[i] += credit[i];
-        }
-      }
-      // The per-occurrence detour is exact; its sum is a heuristic for deleting
-      // a vocabulary entry everywhere. Recompute paths after each pruning
-      // batch.
-      using Item = tuple<Wide, Wide, Id>;
-      vector<Item> items;
-      items.reserve(live);
-      size_t active = 0;
-      for (Id i = 256; i < words.size(); ++i)
-        if (trie.live[i]) {
-          items.emplace_back(loss[i], use[i], i);
-          active += use[i] > 0;
-        }
-      priority_queue<Item, vector<Item>, greater<Item>> heap(greater<Item>(),
-                                                             move(items));
-      const size_t budgetBits = 32 - __builtin_clz(unsigned(budget));
-      const size_t batch = max<size_t>(1, live / budgetBits);
-      const size_t keep = max(budget, min(active, live - batch));
-      while (live > keep) {
-        auto [old, freq, i] = heap.top();
-        heap.pop();
-        if (old != loss[i] || freq != use[i]) {
-          heap.emplace(loss[i], use[i], i);
-          continue;
-        }
-        if (use[i]) {
-          trie.encode(words[i], true, i);
-          for (Id part : trie.ids)
-            if (part >= 256) {
-              use[part] += use[i];
-              loss[part] += use[i];
-            }
-        }
-        trie.live[i] = 0;
-        --live;
-      }
-    }
-    vector<string> compact;
-    for (Id i = 0; i < words.size(); ++i)
-      if (trie.live[i])
-        compact.push_back(move(words[i]));
-    words.swap(compact);
-  }
-};
+#ifdef MINPIECE_REFIT_SEED
+#include "research/legacy_seed.hpp"
+#else
+#include "training_graph.hpp"
+#endif
 struct Candidate {
   Id pos, len, count;
 };
@@ -227,6 +74,7 @@ void push(Heap &heap, Candidate x, size_t k) {
     heap.push(x);
   }
 }
+#include "prefix_candidates.hpp"
 template <class U> vector<Candidate> collect(size_t k, Id limit) {
   vector<U> horizon(dataBytes.size());
   vector<Id> off(65537);
@@ -237,12 +85,6 @@ template <class U> vector<Candidate> collect(size_t k, Id limit) {
         ++off[1 + 256 * uint8_t(dataBytes[i]) + uint8_t(dataBytes[i + 1])];
     }
   partial_sum(off.begin(), off.end(), off.begin());
-  auto cursor = off;
-  vector<Id> pos(off.back());
-  for (Id i = 0; i < horizon.size(); ++i)
-    if (horizon[i] >= 2 && (!utf8 || (uint8_t(dataBytes[i]) & 192) != 128))
-      pos[cursor[256 * uint8_t(dataBytes[i]) + uint8_t(dataBytes[i + 1])]++] =
-          i;
   // Allow log2(K) candidate slots per output slot, capped at the largest
   // table whose byte-endpoint cache fits in a 16-bit token ID when possible.
   const size_t budgetBits = 32 - __builtin_clz(unsigned(k));
@@ -250,16 +92,39 @@ template <class U> vector<Candidate> collect(size_t k, Id limit) {
   k = min(max(k, shortIdCapacity), k * budgetBits);
 
   Heap pool;
+  // Materialize one half of the suffix positions at a time. Splitting at a
+  // prefix boundary preserves the complete occurrence list of every phrase.
+  Id middle = lower_bound(off.begin(), off.end(), off.back() / 2) - off.begin();
+  for (auto [begin, end] : {pair<Id, Id>{0, middle}, {middle, 65536}}) {
+    if (off[begin] == off[end])
+      continue;
+    vector<Id> cursor(off.begin() + begin, off.begin() + end);
+    for (Id &x : cursor)
+      x -= off[begin];
+    vector<Id> pos(off[end] - off[begin]);
+    for (Id i = 0; i < horizon.size(); ++i) {
+      if (horizon[i] < 2 || (utf8 && (uint8_t(dataBytes[i]) & 192) == 128))
+        continue;
+      Id bucket = 256 * uint8_t(dataBytes[i]) + uint8_t(dataBytes[i + 1]);
+      if (bucket >= begin && bucket < end)
+        pos[cursor[bucket - begin]++] = i;
+    }
 // A two-byte prefix is a complete, disjoint suffix-array bucket.
 #pragma omp parallel
   {
     Heap local;
+#ifdef MINPIECE_REFIT_SEED
     vector<pair<Id, Id>> stack;
+#else
+    PrefixBuckets<U> buckets{horizon, pos, local, k, limit, {}, {}};
+#endif
 #pragma omp for schedule(dynamic, 32)
-    for (Id bucket = 0; bucket < 65536; ++bucket) {
-      auto first = off[bucket], stop = off[bucket + 1];
+    for (Id bucket = begin; bucket < end; ++bucket) {
+      auto first = off[bucket] - off[begin],
+           stop = off[bucket + 1] - off[begin];
       if (first == stop)
         continue;
+#ifdef MINPIECE_REFIT_SEED
       sort(pos.begin() + first, pos.begin() + stop, [&](Id a, Id b) {
         int cmp = memcmp(dataBytes.data() + a + 2, dataBytes.data() + b + 2,
                          min(horizon[a], horizon[b]) - 2);
@@ -313,6 +178,9 @@ template <class U> vector<Candidate> collect(size_t k, Id limit) {
         if (common >= 2 && (stack.empty() || stack.back().second < common))
           stack.push_back({lo, common});
       }
+#else
+      buckets.scan(first, stop);
+#endif
     }
 #pragma omp critical
     {
@@ -321,6 +189,7 @@ template <class U> vector<Candidate> collect(size_t k, Id limit) {
         local.pop();
       }
     }
+  }
   }
   vector<Candidate> result;
   while (!pool.empty()) {
