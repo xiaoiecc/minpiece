@@ -5,3 +5,7 @@ __pycache__/
 *.py[cod]
 *.vocab
 *.bin
+
+/research/tables
+/research/warm
+/tests/compiled
