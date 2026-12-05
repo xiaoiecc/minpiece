@@ -1,5 +1,19 @@
 # Comparing training at equal CPU allocations
 
+## Current results
+
+AMD EPYC 9V74, GCC 14.2, Python 3.12.16. CPU allocations, model settings and timing boundaries follow the protocol below. Peak memory is the largest RSS in three fresh processes per allocation, in MiB (1,048,576 bytes). The 100 MB address-space cap applies only to Minpiece training.
+
+| Tokenizer | 1 CPU (s) | 1 CPU peak MiB | 9 CPUs (s) | 9 CPUs peak MiB | Held-out tokens |
+| --- | --- | --- | --- | --- | --- |
+| Minpiece | 3.281 | 39.3 | 1.772 | 45.4 | 580,005 |
+| BytePiece 0.8.0 | 3.418 | 247.7 | 0.821 | 231.8 | 646,441 |
+| HF byte-level BPE 0.22.1 | 10.848 | 695.3 | 7.711 | 848.5 | 605,224 |
+
+[Per-run timings, CPU time, vocabulary sizes and model hashes](current-timing.csv) · [Single-core comparison of three Minpiece versions on two corpora](../research/compiled-training.md)
+
+## Data
+
 The original study used the final roughly 20% of each of nine Chinese and English fiction files for evaluation. For pytest 8.4.2, whole Python files were assigned to one split, grouping identical content by SHA-256. Training and scoring used line records. The holdout shares book titles with the training split and was used in project development. These results describe that particular split.
 
 | Input | Records | Payload bytes | SHA-256 of framed file |
@@ -9,7 +23,7 @@ The original study used the final roughly 20% of each of nine Chinese and Englis
 
 The novels and trained vocabularies are excluded from the distribution. The runner accepts your own UTF-8 files packed by the public tool. Reproducing the historical tables requires the original framed inputs and the pre-frequency implementation at commit `91d9634`.
 
-## Protocol
+## Historical protocol (91d9634)
 
 Linux on an Intel Xeon Platinum 8573C, GCC 14.2 with `-O3 -march=native`, Python 3.12.14. Each worker process was pinned to the same one or nine logical CPUs. OpenMP, BytePiece workers and Rayon thread counts followed that allocation. With a single CPU the BPE adapter disabled tokenizer parallelism.
 
@@ -25,7 +39,7 @@ The extra-piece count was matched on the historical corpus. On a different input
 
 [Raw timings](timing.csv) use `our` for Minpiece, `bp` for BytePiece and `bpe` for byte-level BPE. For both CPU allocations the held-out token counts were 580,056, 646,441 and 605,224, respectively. Model hashes in the raw table are comparable across runs of the same program.
 
-## Run the comparison
+## Reproduce with the current checkout
 
 From the repository root, with the two optional baseline packages installed in a Python environment:
 

@@ -58,19 +58,32 @@ make test
 
 Tests cover byte round trips, agreement between the C++ and Python token IDs, record and length limits, empty and binary data, model equality across thread counts, and small exhaustive vocabulary searches.
 
-## Benchmark
+## End-to-end training
 
-A mixed Chinese/English fiction and Python source holdout contained 2,354,521 bytes across 27,153 records. All three implementations learned 8,192 multi-byte entries. Training used 9,412,610 bytes. The timings below predate frequency collection. Wall times are medians of three runs. Peak RSS is the maximum observed in the three 9-CPU runs, in decimal MB.
+All versions use one logical CPU, 8,192 extra entries and a 24-byte limit. Times are three-run medians from process startup through model output. Memory is maximum process RSS. The mixed split informed development. The standard library split holds out entire files.
 
-| Tokenizer | Held-out tokens ↓ | Train, 1 CPU | Train, 9 CPUs | Peak RSS, 9 CPUs |
-| --- | ---: | ---: | ---: | ---: |
-| Minpiece | 580,056 | 9.46 s | 3.57 s | 53.47 MB |
-| BytePiece 0.8.0 | 646,441 | 4.57 s | 1.74 s | 245.50 MB |
-| Hugging Face byte-level BPE 0.22.1 | 605,224 | 12.33 s | 23.45 s | 886.28 MB |
+| Corpus | Trainer | Train (s) | Peak MiB | Train tokens | Held-out tokens |
+| --- | --- | --- | --- | --- | --- |
+| Fiction + pytest | 5029d29 | 7.894 | 48.1 | 2,196,123 | 581,241 |
+| Fiction + pytest | Previous refit | 6.969 | 43.2 | 2,195,181 | 581,062 |
+| Fiction + pytest | Current | 3.118 | 39.3 | 2,191,478 | 580,005 |
+| Python stdlib | 5029d29 | 4.906 | 32.0 | 746,631 | 131,527 |
+| Python stdlib | Previous refit | 4.354 | 25.6 | 744,748 | 131,286 |
+| Python stdlib | Current | 2.757 | 27.7 | 746,787 | 132,063 |
 
-Minpiece used 10.27% fewer tokens than BytePiece and 4.16% fewer than BPE on this holdout. BytePiece trained fastest at both CPU allocations. The comparison uses each implementation's encoder and different piece-length settings. Token count measures sequence length. The serialized ID stream uses four bytes per ID.
+Training is faster on both corpora. Relative to 5029d29, the current model uses 1,236 fewer held-out tokens on the mixed corpus and 536 more on the standard library.
 
-[Benchmark protocol, limitations and reproduction commands](benchmarks/README.md) · [Raw training measurements](benchmarks/timing.csv)
+### Cross-tokenizer comparison on the mixed corpus
+
+| Tokenizer | 1 CPU (s) | 1 CPU peak MiB | 9 CPUs (s) | 9 CPUs peak MiB | Held-out tokens |
+| --- | --- | --- | --- | --- | --- |
+| Minpiece | 3.281 | 39.3 | 1.772 | 45.4 | 580,005 |
+| BytePiece 0.8.0 | 3.418 | 247.7 | 0.821 | 231.8 | 646,441 |
+| HF byte-level BPE 0.22.1 | 10.848 | 695.3 | 7.711 | 848.5 | 605,224 |
+
+All three learned 8,192 multi-byte entries. Each uses its native encoder, with different piece-length and segmentation rules. Token counts measure sequence length.
+
+[Protocol / 复跑说明](benchmarks/README.md) · [Minpiece CSV](research/compiled-training.csv) · [BytePiece / BPE CSV](benchmarks/current-timing.csv)
 
 ## File formats
 
